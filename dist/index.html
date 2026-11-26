@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Mini Clawd</title>
+<style>
+  :root{
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    --glass: rgba(250,250,252,.90);
+    --glass-border: rgba(255,255,255,.75);
+    --text: #1c1c1e; --muted: #8e8e93;
+    --green: #34c759; --yellow: #ffcc00; --gray: #c7c7cc; --orange:#d97757;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{ --glass: rgba(36,36,40,.90); --glass-border: rgba(255,255,255,.10); --text:#f2f2f7; --muted:#9a9aa0; }
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:transparent;overflow:hidden}
+  body{font-family:var(--font);color:var(--text);padding:58px 8px 8px}
+  .widget{position:relative;width:300px;user-select:none}
+
+  .buddy{position:absolute;left:22px;top:-38px;width:46px;height:40px;cursor:pointer;z-index:2;transform-origin:bottom center}
+  .px{position:absolute;bottom:0;left:0;width:46px;height:35px;filter:drop-shadow(0 2px 3px rgba(0,0,0,.25));overflow:visible}
+  /* Parado por padrão: o humor aparece só nos olhos. Animação apenas em eventos (classe .act). */
+  .px .eye{transform-box:fill-box;transform-origin:center}
+  .px .arm{transform-box:fill-box;transform-origin:center}
+  .px .happy-eyes{display:none}
+  .buddy.happy .px .eye{display:none}
+  .buddy.happy .px .happy-eyes{display:inline}
+  .buddy.idle .px .eye{transform:scaleY(.25)}
+  .zz{position:absolute;right:-6px;top:-8px;font-size:11px;font-weight:700;color:var(--muted);opacity:0}
+  .buddy.idle .zz{opacity:.7}
+  .buddy.act{animation:hop .45s ease-in-out 3}
+  .buddy.act .arm{animation:wave .3s steps(1) 4}
+  .buddy.poke{animation:wiggle .4s ease 1}
+  .bubble{position:absolute;left:52px;top:-10px;white-space:nowrap;font-size:12px;font-weight:500;color:#1c1c1e;
+    background:#fff;padding:5px 10px;border-radius:14px;box-shadow:0 3px 10px rgba(0,0,0,.18);
+    opacity:0;transform:translateY(4px) scale(.95);transition:.25s;pointer-events:none;max-width:230px;overflow:hidden;text-overflow:ellipsis}
+  .bubble.show{opacity:1;transform:none}
+
+  @keyframes blink{0%,94%,100%{transform:scaleY(1)}97%{transform:scaleY(.15)}}
+  @keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}
+  @keyframes hop{0%,100%{transform:translateY(0) scale(1,1)}30%{transform:translateY(-8px) scale(.95,1.05)}60%{transform:translateY(0) scale(1.06,.94)}}
+  @keyframes breathe{0%,100%{transform:scaleY(1)}50%{transform:scaleY(.96)}}
+  @keyframes step{50%{transform:translateY(-.4px)}}
+  @keyframes wave{50%{transform:translateY(-1px)}}
+  @keyframes wiggle{0%,100%{transform:rotate(0)}25%{transform:rotate(-8deg)}75%{transform:rotate(8deg)}}
+  @keyframes zz{0%{opacity:0;transform:translate(0,0)}40%{opacity:1}100%{opacity:0;transform:translate(8px,-12px)}}
+
+  .bar{position:relative;z-index:1;display:flex;align-items:center;gap:14px;height:46px;padding:0 10px 0 16px;
+    background:var(--glass);border:1px solid var(--glass-border);border-radius:23px;box-shadow:0 4px 14px rgba(0,0,0,.18);cursor:grab}
+  .stat{display:flex;align-items:center;gap:6px;font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
+  .dot{width:9px;height:9px;border-radius:50%;flex:none}
+  .dot.working{background:var(--green);box-shadow:0 0 0 3px rgba(52,199,89,.18)}
+  .dot.waiting{background:var(--yellow);box-shadow:0 0 0 3px rgba(255,204,0,.22)}
+  .dot.waiting.ping{animation:pulse 1.4s 3}
+  .dot.idle{background:var(--gray)}
+  @keyframes pulse{50%{box-shadow:0 0 0 6px rgba(255,204,0,0)}}
+  .spacer{flex:1;align-self:stretch}
+  .btn{width:28px;height:28px;border:none;border-radius:14px;background:rgba(120,120,128,.16);color:var(--text);
+    font:600 12px var(--font);cursor:pointer;display:grid;place-items:center;transition:.2s}
+  .btn:hover{background:rgba(120,120,128,.28)}
+  .btn.chev svg{transition:transform .25s}
+  .open .btn.chev svg{transform:rotate(180deg)}
+
+  .list{margin-top:8px;display:none;background:var(--glass);border:1px solid var(--glass-border);border-radius:20px;
+    box-shadow:0 4px 14px rgba(0,0,0,.16);max-height:330px;overflow-y:auto}
+  .open .list{display:block;animation:drop .22s ease}
+  @keyframes drop{from{opacity:0;transform:translateY(-6px)}}
+  .list::-webkit-scrollbar{width:0}
+  .row{display:flex;align-items:center;gap:10px;padding:10px 14px;cursor:pointer;transition:background .15s}
+  .row:hover{background:rgba(128,128,140,.12)}
+  .row + .row{border-top:1px solid rgba(128,128,140,.15)}
+  .row .t{flex:1;min-width:0}
+  .row .n{font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .row .d{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+  .row.waiting .d{color:#b38600;font-weight:500}
+  .row .time{font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+  .empty{padding:14px;font-size:12.5px;color:var(--muted);text-align:center}
+</style>
+</head>
+<body>
+<div class="widget" id="w">
+  <div class="buddy idle" id="buddy" title="Mini Clawd">
+    <div class="bubble" id="bubble"></div>
+    <svg class="px" viewBox="-0.4 -0.4 11.8 8.8" shape-rendering="crispEdges">
+      <path d="M1 0h9v2h1v2h-1v4H9V6H8v2H7V6H4v2H3V6H2v2H1V4H0V2h1z" fill="#fff" stroke="#fff" stroke-width=".7" stroke-linejoin="round"/>
+      <g class="legs-l" fill="#d97757"><rect x="1" y="6" width="1" height="2"/><rect x="3" y="6" width="1" height="2"/></g>
+      <g class="legs-r" fill="#d97757"><rect x="7" y="6" width="1" height="2"/><rect x="9" y="6" width="1" height="2"/></g>
+      <rect x="1" y="0" width="9" height="6" fill="#d97757"/>
+      <rect class="arm" x="0" y="2" width="1" height="2" fill="#d97757"/>
+      <rect class="arm" x="10" y="2" width="1" height="2" fill="#d97757"/>
+      <rect class="eye" x="2" y="2" width="1" height="1" fill="#000"/>
+      <rect class="eye" x="8" y="2" width="1" height="1" fill="#000"/>
+      <g class="happy-eyes" fill="none" stroke="#000" stroke-width=".38" shape-rendering="geometricPrecision">
+        <polyline points="1.9,1.9 3.1,2.5 1.9,3.1"/>
+        <polyline points="9.1,1.9 7.9,2.5 9.1,3.1"/>
+      </g>
+    </svg>
+    <div class="zz">z</div>
+  </div>
+
+  <div class="bar" data-tauri-drag-region>
+    <div class="stat" data-tauri-drag-region><span class="dot working"></span><span id="c-working" data-tauri-drag-region>0</span></div>
+    <div class="stat" data-tauri-drag-region><span class="dot waiting"></span><span id="c-waiting" data-tauri-drag-region>0</span></div>
+    <div class="stat" data-tauri-drag-region><span class="dot idle"></span><span id="c-idle" data-tauri-drag-region>0</span></div>
+    <div class="spacer" data-tauri-drag-region></div>
+    <button class="btn chev" id="toggle" aria-label="Abrir lista">
+      <svg width="12" height="12" viewBox="0 0 12 12"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <button class="btn" id="hide" aria-label="Esconder">✕</button>
+  </div>
+
+  <div class="list" id="list"></div>
+</div>
+
+<script>
+  const T = window.__TAURI__;
+  const invoke = T.core.invoke;
+  const win = T.window.getCurrentWindow();
+  const { LogicalSize } = T.dpi;
+
+  const $ = id => document.getElementById(id);
+  const w = $('w'), buddy = $('buddy'), bubble = $('bubble'), list = $('list');
+  const LABEL = { working: 'Trabalhando', waiting: 'Esperando você', idle: 'Parada' };
+
+  function fit(){
+    requestAnimationFrame(() => {
+      const h = Math.ceil(w.getBoundingClientRect().bottom) + 10;
+      win.setSize(new LogicalSize(320, h)).catch(()=>{});
+    });
+  }
+
+  let bubbleTimer, happyTimer, mood = 'idle', prev = new Map(), last = [];
+  function say(msg, ms = 3000){
+    bubble.textContent = msg; bubble.classList.add('show');
+    clearTimeout(bubbleTimer); bubbleTimer = setTimeout(() => bubble.classList.remove('show'), ms);
+  }
+  let busy = false;
+  function setMood(m){ mood = m; if (!busy) buddy.className = 'buddy ' + m; }
+  // animação curta, só quando algo acontece; depois volta a ficar parado
+  function play(cls, extra, ms){
+    busy = true; buddy.className = 'buddy ' + cls + ' ' + extra;
+    clearTimeout(happyTimer); happyTimer = setTimeout(() => { busy = false; buddy.className = 'buddy ' + mood; }, ms);
+  }
+  function happy(msg){ play('happy', 'act', 1500); say(msg); }
+  function alertWait(msg){
+    play('waiting', 'act', 1500); say(msg, 4000);
+    const d = document.querySelector('.bar .dot.waiting');
+    d.classList.remove('ping'); void d.offsetWidth; d.classList.add('ping');
+  }
+  const ago = ms => { const s = Math.round(ms/1000); return s < 60 ? s+'s' : s < 3600 ? Math.round(s/60)+'min' : Math.round(s/3600)+'h'; };
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+  async function refresh(){
+    let sessions;
+    try { sessions = await invoke('get_sessions'); } catch { return; }
+    last = sessions;
+    const n = { working:0, waiting:0, idle:0 };
+    sessions.forEach(s => n[s.state]++);
+    for (const k in n) $('c-'+k).textContent = n[k];
+
+    if (w.classList.contains('open')) list.innerHTML = sessions.length ? sessions.map(s => `
+      <div class="row ${s.state}" data-id="${esc(s.id)}" data-title="${esc(s.title)}" title="Abrir no Claude · ${esc(s.project)}">
+        <span class="dot ${s.state}"></span>
+        <div class="t"><div class="n">${esc(s.title)}</div><div class="d">${LABEL[s.state]} · ${esc(s.project)}</div></div>
+        <span class="time">${ago(s.age_ms)}</span>
+      </div>`).join('') : '<div class="empty">Nenhuma sessão nas últimas 12h</div>';
+
+    for (const s of sessions){
+      const p = prev.get(s.id);
+      if (p === 'working' && s.state === 'waiting') { happy(`${s.title} terminou!`); setTimeout(() => alertWait(`${s.title} espera você 👀`), 1700); }
+      else if (p && p !== 'waiting' && s.state === 'waiting') alertWait(`${s.title} espera você 👀`);
+    }
+    prev = new Map(sessions.map(s => [s.id, s.state]));
+
+    setMood(n.waiting ? 'waiting' : n.working ? 'working' : 'idle');
+    if (w.classList.contains('open')) fit();
+  }
+
+  buddy.onclick = () => {
+    if (!busy) play(mood, 'poke', 450);
+    const working = last.filter(s => s.state === 'working').length;
+    const wait = last.find(s => s.state === 'waiting');
+    say(wait ? `${wait.title} precisa de você 👀`
+        : working ? `Trabalhando em ${working} ${working > 1 ? 'coisas' : 'coisa'}!`
+        : 'Tudo parado… zzz');
+  };
+  buddy.ondblclick = e => { e.preventDefault(); happy('Hehe, cócegas! 🧡'); };
+  $('toggle').onclick = () => { w.classList.toggle('open'); refresh().then(fit); fit(); };
+  $('hide').onclick = () => win.hide();
+  list.onclick = e => {
+    const r = e.target.closest('.row'); if (!r) return;
+    invoke('open_session', { id: r.dataset.id }).then(() => happy(`Abrindo ${r.dataset.title}!`)).catch(() => say('Não consegui abrir 😕'));
+  };
+
+  refresh(); fit();
+  setInterval(refresh, 2500);
+</script>
+</body>
+</html>
