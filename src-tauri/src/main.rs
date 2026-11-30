@@ -20,7 +20,8 @@ use tauri::{
 };
 
 const TAIL_BYTES: u64 = 256 * 1024;
-const RECENT: Duration = Duration::from_secs(12 * 3600);
+// sessões sem atividade há mais de 2h somem da lista
+const RECENT: Duration = Duration::from_secs(2 * 3600);
 const WORKING_STALE_MS: u64 = 10 * 60 * 1000;
 const WAITING_STALE_MS: u64 = 60 * 60 * 1000;
 
@@ -224,6 +225,146 @@ fn get_sessions(cache: State<Cache>) -> Vec<Session> {
     out
 }
 
+/// Uso do plano (% das janelas de 5h e semanal).
+#[derive(Serialize, Clone)]
+struct Usage {
+    five_hour: Option<f64>,
+    seven_day: Option<f64>,
+    resets_5h_ms: Option<u64>,
+    updated_ms: u64,
+    source: &'static str,
+}
+
+/// Fonte 1: histórico local que o app desktop grava
+/// (%LOCALAPPDATA%\Claude-Data\claude_*\plan-usage-history.json). Só o %, sem reset.
+fn usage_from_app() -> Option<Usage> {
+    let base = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Claude-Data");
+    let mut best: Option<Usage> = None;
+    for d in fs::read_dir(base).ok()?.flatten() {
+        if !d.file_name().to_string_lossy().starts_with("claude") {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(d.path().join("plan-usage-history.json")) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+        let Some(last) = v.get("samples").and_then(|s| s.as_array()).and_then(|a| a.last()) else { continue };
+        let t = last.get("t").and_then(|t| t.as_u64()).unwrap_or(0);
+        let u = last.get("u");
+        let get = |k: &str| u.and_then(|u| u.get(k)).and_then(|x| x.as_f64());
+        if best.as_ref().map_or(true, |b| t > b.updated_ms) {
+            best = Some(Usage { five_hour: get("fh"), seven_day: get("sd"), resets_5h_ms: None, updated_ms: t, source: "app" });
+        }
+    }
+    best
+}
+
+/// Fonte 2: arquivo gravado pela status line do Claude Code no terminal (traz o reset).
+fn usage_from_cli() -> Option<Usage> {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    let text = fs::read_to_string(PathBuf::from(home).join(".claude").join("mini-clawd-usage.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let rl = v.get("rate_limits")?;
+    let pct = |k: &str| rl.pointer(&format!("/{k}/used_percentage")).and_then(|x| x.as_f64());
+    Some(Usage {
+        five_hour: pct("five_hour"),
+        seven_day: pct("seven_day"),
+        resets_5h_ms: rl.pointer("/five_hour/resets_at").and_then(|x| x.as_u64()).map(|s| s * 1000),
+        updated_ms: v.get("updated").and_then(|x| x.as_u64())? * 1000,
+        source: "cli",
+    })
+}
+
+/// Fonte 3 (principal): consulta mínima e periódica ao Claude Code.
+/// `claude -p` com Haiku, sem ferramentas, MCP nem configurações, devolve um
+/// `rate_limit_event` com o uso oficial das janelas. Custa ~US$ 0,001 por consulta.
+static PROBED: Mutex<Option<Usage>> = Mutex::new(None);
+
+#[cfg(windows)]
+fn probe_usage() -> Option<Usage> {
+    use std::os::windows::process::CommandExt;
+    let dir = std::env::temp_dir().join("mini-clawd-probe");
+    let _ = fs::create_dir_all(&dir);
+    let out = std::process::Command::new("claude")
+        .args([
+            "-p", "ok", "--model", "haiku",
+            "--output-format", "stream-json", "--verbose",
+            "--no-session-persistence", "--strict-mcp-config",
+            "--setting-sources", "", "--disallowedTools", "*",
+        ])
+        .current_dir(&dir)
+        .creation_flags(0x0800_0000)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if v.get("type").and_then(|t| t.as_str()) != Some("rate_limit_event") {
+            continue;
+        }
+        let w = v.pointer("/rate_limit_info/unifiedWindows")?;
+        let pct = |k: &str| w.pointer(&format!("/{k}/utilization")).and_then(|x| x.as_f64()).map(|u| u * 100.0);
+        return Some(Usage {
+            five_hour: pct("five_hour"),
+            seven_day: pct("seven_day"),
+            resets_5h_ms: w.pointer("/five_hour/resetsAt").and_then(|x| x.as_u64()).map(|s| s * 1000),
+            updated_ms: now_ms(),
+            source: "probe",
+        });
+    }
+    None
+}
+
+/// Há sessão com atividade recente? (algum .jsonl mexido nos últimos 15 min)
+fn recently_active() -> bool {
+    let Some(home) = std::env::var_os("USERPROFILE") else { return false };
+    let root = PathBuf::from(home).join(".claude").join("projects");
+    let limit = Duration::from_secs(15 * 60);
+    let now = SystemTime::now();
+    fs::read_dir(root).into_iter().flatten().flatten().any(|d| {
+        fs::read_dir(d.path()).into_iter().flatten().flatten().any(|f| {
+            f.metadata().ok().and_then(|m| m.modified().ok())
+                .is_some_and(|t| now.duration_since(t).unwrap_or(limit) < limit)
+        })
+    })
+}
+
+/// Consulta a cada 10 min com sessões ativas e a cada 60 min sem atividade.
+/// Pula a consulta se outra fonte (app ou status line) já trouxe dado mais novo.
+#[cfg(windows)]
+fn usage_scheduler() {
+    std::thread::spawn(|| {
+        let mut last_probe = 0u64;
+        loop {
+            let now = now_ms();
+            let every = if recently_active() { 10 } else { 60 } * 60_000;
+            let freshest = [usage_from_app(), usage_from_cli(), PROBED.lock().unwrap().clone()]
+                .into_iter().flatten().map(|u| u.updated_ms).max().unwrap_or(0);
+            if now.saturating_sub(last_probe) >= every && now.saturating_sub(freshest) >= every {
+                last_probe = now;
+                if let Some(u) = probe_usage() {
+                    *PROBED.lock().unwrap() = Some(u);
+                }
+            }
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    });
+}
+
+/// Devolve a leitura mais recente entre as fontes.
+#[tauri::command]
+fn get_usage() -> Option<Usage> {
+    let now = now_ms();
+    let mut all: Vec<Usage> = [usage_from_app(), usage_from_cli(), PROBED.lock().unwrap().clone()]
+        .into_iter().flatten().collect();
+    // horário de reset válido mais recente entre as fontes que o têm
+    let reset = all.iter().filter_map(|u| u.resets_5h_ms).filter(|r| *r > now).max();
+    all.sort_by_key(|u| u.updated_ms);
+    let mut best = all.pop()?;
+    if best.resets_5h_ms.is_none() {
+        best.resets_5h_ms = reset;
+    }
+    Some(best)
+}
+
 /// Abre a sessão no app do Claude via claude://claude.ai/epitaxy/local_<id>.
 #[tauri::command]
 fn open_session(id: String) -> Result<(), String> {
@@ -289,7 +430,7 @@ fn toggle(app: &tauri::AppHandle) {
 fn main() {
     tauri::Builder::default()
         .manage(Cache::default())
-        .invoke_handler(tauri::generate_handler![get_sessions, open_session])
+        .invoke_handler(tauri::generate_handler![get_sessions, open_session, get_usage])
         .setup(|app| {
             let show = MenuItem::with_id(app, "toggle", "Mostrar / esconder", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Sair", true, None::<&str>)?;
@@ -312,6 +453,8 @@ fn main() {
                 .build(app)?;
             #[cfg(windows)]
             watch_claude(app.handle().clone());
+            #[cfg(windows)]
+            usage_scheduler();
             // começa no canto superior direito do monitor atual
             if let Some(w) = app.get_webview_window("main") {
                 if let Ok(Some(m)) = w.current_monitor() {

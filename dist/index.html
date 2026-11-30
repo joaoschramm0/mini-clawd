@@ -64,7 +64,9 @@
   .open .btn.chev svg{transform:rotate(180deg)}
 
   .list{margin-top:8px;display:none;background:var(--glass);border:1px solid var(--glass-border);border-radius:20px;
-    box-shadow:0 4px 14px rgba(0,0,0,.16);max-height:330px;overflow-y:auto}
+    box-shadow:0 4px 14px rgba(0,0,0,.16);overflow:hidden}
+  #list{max-height:290px;overflow-y:auto}
+  #list::-webkit-scrollbar{width:0}
   .open .list{display:block;animation:drop .22s ease}
   @keyframes drop{from{opacity:0;transform:translateY(-6px)}}
   .list::-webkit-scrollbar{width:0}
@@ -77,6 +79,23 @@
   .row.waiting .d{color:#b38600;font-weight:500}
   .row .time{font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums}
   .empty{padding:14px;font-size:12.5px;color:var(--muted);text-align:center}
+
+  /* uso do plano */
+  .ring{width:22px;height:22px;flex:none;color:var(--green);display:grid;place-items:center}
+  .ring svg{transform:rotate(-90deg)}
+  .ring #arc{transition:stroke-dashoffset .5s ease}
+  .ring.warn{color:var(--yellow)} .ring.hot{color:#ff453a} .ring.stale{color:var(--gray);opacity:.7}
+  .usage{padding:11px 14px 10px;border-bottom:1px solid rgba(128,128,140,.18)}
+  .usage:empty{display:none}
+  .urow{display:flex;align-items:center;gap:10px;font-size:12px}
+  .urow + .urow{margin-top:7px}
+  .urow .l{width:62px;color:var(--muted)}
+  .track{flex:1;height:6px;border-radius:3px;background:rgba(128,128,140,.22);overflow:hidden}
+  .track i{display:block;height:100%;border-radius:3px}
+  .urow .p{width:36px;text-align:right;font-weight:600;font-variant-numeric:tabular-nums}
+  .umeta{margin:7px 0 0 72px;font-size:11px;color:var(--muted);white-space:normal;line-height:1.35} /* alinhado com o início das barras */
+  .sweat{position:absolute;right:-3px;top:4px;width:5px;height:7px;background:#7cc4ff;border-radius:50% 50% 50% 50%/60% 60% 40% 40%;display:none}
+  .buddy.tired .sweat{display:block}
 </style>
 </head>
 <body>
@@ -98,6 +117,7 @@
       </g>
     </svg>
     <div class="zz">z</div>
+    <div class="sweat"></div>
   </div>
 
   <div class="bar" data-tauri-drag-region>
@@ -105,13 +125,22 @@
     <div class="stat" data-tauri-drag-region><span class="dot waiting"></span><span id="c-waiting" data-tauri-drag-region>0</span></div>
     <div class="stat" data-tauri-drag-region><span class="dot idle"></span><span id="c-idle" data-tauri-drag-region>0</span></div>
     <div class="spacer" data-tauri-drag-region></div>
+    <div class="ring stale" id="ring" title="Uso do plano">
+      <svg width="22" height="22" viewBox="0 0 28 28">
+        <circle cx="14" cy="14" r="11" fill="none" stroke="rgba(128,128,140,.28)" stroke-width="3.2"/>
+        <circle id="arc" cx="14" cy="14" r="11" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-dasharray="69.1" stroke-dashoffset="69.1"/>
+      </svg>
+    </div>
     <button class="btn chev" id="toggle" aria-label="Abrir lista">
       <svg width="12" height="12" viewBox="0 0 12 12"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
     </button>
     <button class="btn" id="hide" aria-label="Esconder">✕</button>
   </div>
 
-  <div class="list" id="list"></div>
+  <div class="list">
+    <div class="usage" id="usage"></div>
+    <div id="list"></div>
+  </div>
 </div>
 
 <script>
@@ -165,7 +194,7 @@
         <span class="dot ${s.state}"></span>
         <div class="t"><div class="n">${esc(s.title)}</div><div class="d">${LABEL[s.state]} · ${esc(s.project)}</div></div>
         <span class="time">${ago(s.age_ms)}</span>
-      </div>`).join('') : '<div class="empty">Nenhuma sessão nas últimas 12h</div>';
+      </div>`).join('') : '<div class="empty">Nenhuma sessão nas últimas 2h</div>';
 
     for (const s of sessions){
       const p = prev.get(s.id);
@@ -196,6 +225,44 @@
 
   refresh(); fit();
   setInterval(refresh, 2500);
+
+  // ---------- uso do plano ----------
+  const STALE_MS = 75 * 60 * 1000; // consulta automática roda a cada 10–60 min
+  let lastPct = null;
+  const tone = p => p >= 90 ? 'hot' : p >= 70 ? 'warn' : '';
+  const toneColor = p => p >= 90 ? '#ff453a' : p >= 70 ? 'var(--yellow)' : 'var(--green)';
+  function urow(label, p){
+    if (p == null) return '';
+    const v = Math.round(p);
+    // largura/cor aplicadas depois via JS: o CSP do Tauri bloqueia atributos style inline
+    return `<div class="urow"><span class="l">${label}</span><div class="track"><i data-w="${Math.min(v,100)}" data-c="${toneColor(v)}"></i></div><span class="p">${v}%</span></div>`;
+  }
+  async function refreshUsage(){
+    let u = null;
+    try { u = await invoke('get_usage'); } catch {}
+    const ring = $('ring'), arc = $('arc'), box = $('usage');
+    if (!u || u.five_hour == null){ ring.className = 'ring stale'; ring.title = 'Sem dado de uso'; box.innerHTML = ''; return; }
+    const now = Date.now();
+    const p = Math.round(u.five_hour);
+    const stale = now - u.updated_ms > STALE_MS || (u.resets_5h_ms && u.resets_5h_ms < now);
+    arc.style.strokeDashoffset = 69.1 * (1 - Math.min(p, 100) / 100);
+    ring.className = 'ring ' + (stale ? 'stale' : tone(p));
+    ring.title = `Limite de 5h: ${p}%` + (stale ? ' (desatualizado)' : '');
+    let meta = `atualizado há ${ago(now - u.updated_ms)}`;
+    if (u.resets_5h_ms && u.resets_5h_ms > now) meta += ` · reinicia em ${ago(u.resets_5h_ms - now)}`;
+    box.innerHTML = urow('Sessão 5h', u.five_hour) + urow('Semana', u.seven_day) + `<div class="umeta">${meta}</div>`;
+    box.querySelectorAll('.track i').forEach(el => { el.style.width = el.dataset.w + '%'; el.style.background = el.dataset.c; });
+    buddy.classList.toggle('tired', !stale && p >= 90);
+    // aviso só ao cruzar 80% e 95% com dado recente (não no primeiro carregamento)
+    if (!stale && lastPct !== null){
+      if (lastPct < 95 && p >= 95) alertWait('Quase no limite! 95% 😰');
+      else if (lastPct < 80 && p >= 80) alertWait('Ei, já usamos 80% do limite 😅');
+    }
+    if (!stale) lastPct = p;
+    if (w.classList.contains('open')) fit();
+  }
+  refreshUsage();
+  setInterval(refreshUsage, 15000);
 </script>
 </body>
 </html>

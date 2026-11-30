@@ -16,6 +16,7 @@
 ## What it does
 
 - 🟢 **Working** · 🟡 **Waiting for you** · ⚪ **Idle** — counts at a glance in a small, rounded, always-on-top bar.
+- 🟢 **Plan usage ring** next to ▾: fills up with your 5-hour limit usage (green → yellow at 70% → red at 90%; gray when the data is stale). Open the list to see the 5-hour and weekly bars and when the window resets.
 - Click **▾** to see each session: title, project and how long ago it was active.
 - **Click a session to jump straight to it** in the Claude desktop app.
 - The buddy stays still and only animates when something happens:
@@ -28,7 +29,7 @@
 
 Mini Clawd runs 100% locally. It reads only the **tail** of the session files Claude Code writes to
 `%USERPROFILE%\.claude\projects\*.jsonl` and keeps only **title, project folder name, state and timestamp**.
-It never reads out, stores or sends the content of your conversations, and it makes no network requests.
+It never reads out, stores or sends the content of your conversations. The only network activity is the optional plan-usage check described below, made through your own `claude` CLI.
 
 ## Compatibility
 
@@ -71,6 +72,16 @@ Add a `SessionStart` hook to `%USERPROFILE%\.claude\settings.json` so the widget
 }
 ```
 
+## Plan usage (5-hour / weekly limits)
+
+Mini Clawd shows your plan usage without touching your credentials. It takes the most recent value from:
+
+1. **A tiny periodic check** — runs `claude -p "ok"` with Haiku, no tools, no MCP and no settings, and reads the official `rate_limit_event` it returns. Every **10 min** while a session was active in the last 15 min, every **60 min** otherwise, and skipped when another source already has fresher data. Each check costs about **US$ 0.001** (~5k tokens) and counts toward your plan usage.
+2. The Claude desktop app's local usage history (`%LOCALAPPDATA%\Claude-Data\claude_*\plan-usage-history.json`), when present.
+3. Optionally, your Claude Code status line: add a line to your status line script that saves its `rate_limits` field to `~/.claude/mini-clawd-usage.json`.
+
+The ring turns gray if no fresh value arrived in the last 75 minutes.
+
 ## How states are detected
 
 | Session | Shown as |
@@ -78,7 +89,7 @@ Add a `SessionStart` hook to `%USERPROFILE%\.claude\settings.json` so the widget
 | Claude is replying / using tools (activity in the last 10 min) | 🟢 Working |
 | Claude finished its turn less than 1 h ago | 🟡 Waiting for you |
 | Finished more than 1 h ago | ⚪ Idle |
-| No activity for 12 h | removed from the list |
+| No activity for 2 h | removed from the list |
 
 These thresholds are constants at the top of `src-tauri/src/main.rs`.
 
